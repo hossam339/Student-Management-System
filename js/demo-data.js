@@ -18,12 +18,18 @@ const DEMO_ROWS = [
   ["عبد الرحمن محمود عبد اللطيف البنا", [77.25, 81.5, 69.75], 88.5]
 ];
 
-document.getElementById("demoBtn").onclick = () => {
-  closeEditor();
-  state.filter = "all";
-  ui.searchBox.value = "";
+const demoBtn = document.getElementById("demoBtn");
 
-  changeWithUndo("اتحملت بيانات التجربة", () => {
-    studentsList.splice(0, studentsList.length, ...DEMO_ROWS.map((row) => new Student(...row)));
-  });
+function loadDemo() {
+  replaceStudents(DEMO_ROWS.map((row) => new Student(...row)));
+  say("تمت تعبئة بيانات تجريبية.");
+}
+
+demoBtn.onclick = () => {
+  // ask first if there are real students on the sheet
+  if (studentsList.length === 0) {
+    loadDemo();
+  } else {
+    confirmFirst(demoBtn, "سيُستبدل الكشف، اضغط للتأكيد", loadDemo);
+  }
 };

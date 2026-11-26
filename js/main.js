@@ -131,65 +131,62 @@ const studentsList = [];
 const STORE_KEY = "gradebook-data";
 
 const state = {
-  editIndex: -1,        // -1 means we are adding a new student
-  filter: "all",
-  sort: 0,              // 0: as added, 1: highest first, 2: lowest first
-  mercyDone: false,     // is the report valid for the current data?
-  mercyExpired: false,
-  undoCopy: null,
-  noticeTimer: null
+  committeeOpen: false,  // is the final report shown?
+  editing: null,         // the student whose row is being edited
+  removing: null,        // the student waiting for a delete confirmation
+  editInputs: [],
+  newest: null,
+  statusTimer: null
 };
 
 const byId = (id) => document.getElementById(id);
 
-const fields = {
-  name: byId("fullName"),
-  programming: byId("markProgramming"),
-  database: byId("markDatabase"),
-  networks: byId("markNetworks"),
-  presence: byId("presence")
+// Inputs of the new student row: name, three marks, attendance
+const entry = {
+  name: byId("inName"),
+  programming: byId("inProgramming"),
+  database: byId("inDatabase"),
+  networks: byId("inNetworks"),
+  attendance: byId("inAttendance")
 };
 
 const ui = {
-  entryCard: byId("entryCard"),
-  formHeading: byId("formHeading"),
-  saveBtn: byId("saveBtn"),
-  cancelBtn: byId("cancelBtn"),
-  mercyBtn: byId("mercyBtn"),
-  alertArea: byId("alertArea"),
-  liveBubble: byId("liveBubble"),
-  liveText: byId("liveText"),
-  searchBox: byId("searchBox"),
-  sortBtn: byId("sortBtn"),
-  wipeBtn: byId("wipeBtn"),
-  roster: byId("roster"),
-  numbersArea: byId("numbersArea"),
-  mercyReport: byId("mercyReport"),
-  paper: byId("paper"),
-  exportNote: byId("exportNote"),
+  entryRow: byId("entryRow"),
+  addBtn: byId("addBtn"),
+  committeeBtn: byId("committeeBtn"),
+  errorBox: byId("errorBox"),
+  statusLine: byId("statusLine"),
+  committeeBox: byId("committeeBox"),
+  sheetTable: byId("sheetTable"),
+  rowsBody: byId("rowsBody"),
+  footRows: byId("footRows"),
+  outAverage: byId("outAverage"),
+  outLevel: byId("outLevel"),
+  findName: byId("findName"),
+  levelPick: byId("levelPick"),
+  orderPick: byId("orderPick"),
+  clearBtn: byId("clearBtn"),
   printBtn: byId("printBtn"),
-  pageBtn: byId("pageBtn"),
-  sheetBtn: byId("sheetBtn"),
-  navTotal: byId("navTotal"),
-  navWeak: byId("navWeak"),
-  storageNote: byId("storageNote"),
-  notice: byId("notice"),
-  noticeText: byId("noticeText"),
-  noticeUndo: byId("noticeUndo")
+  excelBtn: byId("excelBtn"),
+  webBtn: byId("webBtn"),
+  saveHint: byId("saveHint"),
+  figTotal: byId("figTotal"),
+  figMean: byId("figMean"),
+  figPass: byId("figPass"),
+  figWeak: byId("figWeak")
 };
 
-const chips = {
-  all: byId("chipAll"),
-  pass: byId("chipPass"),
-  mercy: byId("chipMercy"),
-  fail: byId("chipFail")
+// the three parts of the spread bar and its numbers
+const spread = {
+  pass: { bar: byId("barPass"), key: byId("keyPass") },
+  mercy: { bar: byId("barMercy"), key: byId("keyMercy") },
+  fail: { bar: byId("barFail"), key: byId("keyFail") }
 };
 
-const PAGES = {
-  students: { section: byId("pageStudents"), link: byId("navStudents") },
-  numbers: { section: byId("pageNumbers"), link: byId("navNumbers") },
-  mercy: { section: byId("pageMercy"), link: byId("navMercy") },
-  report: { section: byId("pageReport"), link: byId("navReport") }
+// Small drawings used inside the row buttons
+const ICONS = {
+  edit: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>',
+  remove: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>'
 };
 
 /* ------------------------------------------------
@@ -204,10 +201,20 @@ function createElement(tag, className, text) {
 }
 
 function createButton(className, text, onClick) {
-  const button = createElement("button", className, text);
+  const button = createElement("button", `btn ${className}`, text);
   button.type = "button";
   button.onclick = onClick;
   return button;
+}
+
+// A table cell; the label is shown on small screens
+function createCell(label, content, className = "") {
+  const cell = createElement("td", className, "");
+  if (label !== "") {
+    cell.dataset.label = label;
+  }
+  cell.append(content);
+  return cell;
 }
 
 // Turns special characters into safe text before using it inside HTML
@@ -229,18 +236,13 @@ function simplify(text) {
 }
 
 function getTotals() {
-  const averages = studentsList.map((student) => student.getAverage());
   const countLevel = (level) => studentsList.filter((student) => student.getLevel() === level).length;
   const total = studentsList.length;
 
   return {
     total,
-    mean: meanOf(averages),
-    best: total > 0 ? Math.max(...averages) : 0,
-    presence: meanOf(studentsList.map((student) => student.attendance)),
-    pass: countLevel("pass"),
-    mercy: countLevel("mercy"),
-    fail: countLevel("fail"),
+    mean: meanOf(studentsList.map((student) => student.getAverage())),
+    weak: countLevel("mercy"),
     passPercent: total > 0 ? Math.round((countLevel("pass") / total) * 100) : 0
   };
 }
@@ -264,25 +266,72 @@ function calculateMercy() {
   return { results, overall };
 }
 
+// A short line under the toolbar, it disappears after a few seconds
+function say(message) {
+  clearTimeout(state.statusTimer);
+  ui.statusLine.textContent = message;
+  state.statusTimer = setTimeout(() => (ui.statusLine.textContent = ""), 5000);
+}
+
+// Shows the error box and keeps it visible on small screens
+function showError(message) {
+  ui.statusLine.textContent = "";
+  ui.errorBox.textContent = message;
+  ui.errorBox.scrollIntoView({ block: "nearest" });
+}
+
+// Moves the cursor to the first empty or wrong input
+function focusWrong(inputs) {
+  const wrong = inputs.find((input) => input.value.trim() === "" || !input.checkValidity());
+  (wrong || inputs[0]).focus();
+}
+
+// Reads a row of inputs and builds a student (throws if something is wrong)
+function studentFromInputs([name, programming, database, networks, attendance]) {
+  return new Student(name.value, [programming.value, database.value, networks.value], attendance.value);
+}
+
+// Dangerous buttons need a second click within 4 seconds
+function confirmFirst(button, question, action) {
+  if (button.dataset.armed === "yes") {
+    disarm(button);
+    action();
+    return;
+  }
+  button.dataset.armed = "yes";
+  button.dataset.label = button.textContent;
+  button.textContent = question;
+  button.timer = setTimeout(() => disarm(button), 4000);
+}
+
+function disarm(button) {
+  if (button.dataset.armed !== "yes") {
+    return;
+  }
+  clearTimeout(button.timer);
+  button.textContent = button.dataset.label;
+  delete button.dataset.armed;
+}
+
 /* ------------------------------------------------
    Saving in the browser
 ------------------------------------------------ */
 function persist() {
   try {
-    const data = { rows: studentsList.map((student) => student.toRow()), mercyDone: state.mercyDone };
+    const data = { rows: studentsList.map((student) => student.toRow()), committeeOpen: state.committeeOpen };
     localStorage.setItem(STORE_KEY, JSON.stringify(data));
-    ui.storageNote.textContent = "محفوظ في متصفحك";
-    ui.storageNote.classList.remove("failed");
+    ui.saveHint.textContent = "يُحفظ الكشف تلقائيًا في هذا المتصفح";
+    ui.saveHint.classList.remove("failed");
   } catch (error) {
-    ui.storageNote.textContent = "المتصفح لا يسمح بالحفظ";
-    ui.storageNote.classList.add("failed");
+    ui.saveHint.textContent = "المتصفح لا يسمح بالحفظ، انسخ بياناتك قبل الإغلاق";
+    ui.saveHint.classList.add("failed");
   }
 }
 
 // Returns how many saved rows were damaged, and whether reading failed
 function restore() {
   studentsList.length = 0;
-  state.mercyDone = false;
+  state.committeeOpen = false;
   let dropped = 0;
 
   try {
@@ -296,7 +345,7 @@ function restore() {
           dropped++;
         }
       });
-      state.mercyDone = data.mercyDone === true && dropped === 0;
+      state.committeeOpen = data.committeeOpen === true;
     }
   } catch (error) {
     return { broken: true, dropped };
@@ -307,464 +356,434 @@ function restore() {
 
 // Call this after any change in the students list
 function commit() {
-  if (state.mercyDone) {
-    state.mercyDone = false;
-    state.mercyExpired = true; // the old report is outdated
-  }
   persist();
-  refresh();
+  render();
 }
 
 /* ------------------------------------------------
-   Message at the bottom, with undo
+   Drawing the sheet
 ------------------------------------------------ */
-function showNotice(message, undoCopy = null) {
-  clearTimeout(state.noticeTimer);
-  state.undoCopy = undoCopy;
-  ui.noticeText.textContent = message;
-  ui.noticeUndo.hidden = undoCopy === null;
+function drawFigures() {
+  const totals = getTotals();
+  ui.figTotal.textContent = totals.total;
+  ui.figMean.textContent = totals.mean;
+  ui.figPass.textContent = `${totals.passPercent}%`;
+  ui.figWeak.textContent = totals.weak;
 
-  // hide then show again so the animation restarts
-  ui.notice.hidden = true;
-  void ui.notice.offsetWidth;
-  ui.notice.hidden = false;
+  Object.entries(spread).forEach(([level, part]) => {
+    const count = studentsList.filter((student) => student.getLevel() === level).length;
+    part.bar.style.flexGrow = count;
+    part.key.textContent = count;
+  });
 
-  state.noticeTimer = setTimeout(() => (ui.notice.hidden = true), undoCopy ? 8000 : 3500);
+  const empty = totals.total === 0;
+  [ui.clearBtn, ui.printBtn, ui.excelBtn, ui.webBtn].forEach((button) => (button.disabled = empty));
 }
 
-// Keeps a copy of the list, applies the change, and offers undo
-function changeWithUndo(message, change) {
-  const copy = [...studentsList];
-  change();
-  commit();
-  showNotice(message, copy);
+// Search, filter and sort a copy: the original list never changes
+function getVisibleStudents() {
+  const query = simplify(ui.findName.value);
+  const level = ui.levelPick.value;
+  const order = ui.orderPick.value;
+
+  const visible = studentsList.filter((student) =>
+    (level === "all" || student.getLevel() === level) && simplify(student.fullName).includes(query)
+  );
+
+  if (order === "high") {
+    visible.sort((a, b) => b.getAverage() - a.getAverage());
+  } else if (order === "low") {
+    visible.sort((a, b) => a.getAverage() - b.getAverage());
+  } else if (order === "name") {
+    visible.sort((a, b) => a.fullName.localeCompare(b.fullName, "ar"));
+  }
+
+  return visible;
 }
 
-function undoLastChange() {
-  if (state.undoCopy === null) {
+function buildViewRow(student, number) {
+  const level = student.getLevel();
+  const row = createElement("tr", `student-row level-${level}`, "");
+
+  if (student === state.newest) {
+    row.classList.add("just-added");
+  }
+
+  // the new average is written like a stamp next to struggling students
+  const bonus = student.needsMercy()
+    ? createElement("span", "stamp", round2(student.getAverage() + BONUS))
+    : "–";
+
+  row.append(
+    createCell("", number, "col-num"),
+    createCell("", createElement("strong", "", student.fullName), "col-name"),
+    ...student.marks.map((mark, index) => createCell(SUBJECTS[index], mark, mark < PASS_MARK ? "low-mark" : "")),
+    createCell("الحضور", `${student.attendance}%`),
+    createCell("المتوسط", createElement("b", "average", student.getAverage())),
+    createCell("النتيجة", createElement("span", `badge-level ${level}`, LEVELS[level])),
+    createCell("بعد الرأفة", bonus, "col-bonus")
+  );
+
+  const actions = createElement("td", "col-actions", "");
+
+  if (student === state.removing) {
+    row.classList.add("confirming");
+    actions.append(
+      createElement("span", "ask", "تأكيد الحذف؟"),
+      createButton("btn-danger", "احذف", () => removeStudent(student)),
+      createButton("btn-plain", "لا", () => {
+        state.removing = null;
+        drawRows();
+      })
+    );
+  } else {
+    const editButton = createButton("btn-icon", "", () => startEdit(student));
+    const removeButton = createButton("btn-icon is-remove", "", () => {
+      state.removing = student;
+      drawRows();
+    });
+    editButton.innerHTML = ICONS.edit;
+    removeButton.innerHTML = ICONS.remove;
+    editButton.setAttribute("aria-label", `تعديل ${student.fullName}`);
+    removeButton.setAttribute("aria-label", `حذف ${student.fullName}`);
+    actions.append(editButton, removeButton);
+  }
+
+  row.append(actions);
+  return row;
+}
+
+// The same row, but its cells are inputs
+function buildEditRow(student, number) {
+  const row = createElement("tr", "edit-row", "");
+  const values = [student.fullName, ...student.marks, student.attendance];
+  const labels = ["اسم الطالب", ...SUBJECTS, "الحضور"];
+
+  // reuse the typed values if the sheet is drawn again while editing
+  const previous = state.editInputs.map((input) => input.value);
+
+  state.editInputs = values.map((value, index) => {
+    const input = createElement("input", "form-control", "");
+    input.type = index === 0 ? "text" : "number";
+    if (index === 0) {
+      input.maxLength = 50;
+    } else {
+      input.min = 0;
+      input.max = 100;
+      input.step = "any";
+      input.onwheel = () => input.blur();
+    }
+    input.value = previous.length > 0 ? previous[index] : value;
+    input.setAttribute("aria-label", `${labels[index]} (تعديل)`);
+    return input;
+  });
+
+  row.append(createCell("", number, "col-num"));
+  state.editInputs.forEach((input, index) => {
+    row.append(createCell(labels[index], input, index === 0 ? "col-name" : ""));
+  });
+  row.append(createCell("", ""), createCell("", ""), createCell("", "", "col-bonus"));
+
+  const actions = createElement("td", "col-actions", "");
+  actions.append(
+    createButton("btn-navy", "حفظ", saveEdit),
+    createButton("btn-plain", "إلغاء", cancelEdit)
+  );
+  row.append(actions);
+
+  row.onkeydown = (event) => {
+    if (event.key === "Enter" && event.target.tagName === "INPUT") {
+      event.preventDefault();
+      saveEdit();
+    } else if (event.key === "Escape") {
+      cancelEdit();
+    }
+  };
+
+  return row;
+}
+
+function buildMessageRow(message) {
+  const row = createElement("tr", "message-row", "");
+  const cell = createElement("td", "", message);
+  cell.colSpan = 10;
+  row.append(cell);
+  return row;
+}
+
+function drawRows() {
+  if (studentsList.length === 0) {
+    ui.rowsBody.replaceChildren(buildMessageRow("الكشف فارغ. اكتب بيانات أول طالب في السطر الأعلى."));
     return;
   }
-  studentsList.splice(0, studentsList.length, ...state.undoCopy);
-  state.undoCopy = null;
-  ui.notice.hidden = true;
-  closeEditor();
-  commit();
-}
 
-/* ------------------------------------------------
-   The form: add and edit
------------------------------------------------- */
-function showLiveAverage() {
-  const marks = [fields.programming.value, fields.database.value, fields.networks.value];
+  const visible = getVisibleStudents();
 
-  try {
-    // try to build a student with these marks, using the same class
-    const draft = new Student("تجربة", marks, 0);
-    ui.liveBubble.textContent = draft.getAverage();
-    ui.liveBubble.className = `score-bubble level-${draft.getLevel()}`;
-    ui.liveText.textContent = `المتوسط المتوقع: ${LEVELS[draft.getLevel()]}`;
-  } catch (error) {
-    ui.liveBubble.textContent = "؟";
-    ui.liveBubble.className = "score-bubble";
-    ui.liveText.textContent = "المتوسط يظهر بعد إدخال الدرجات";
-  }
-}
-
-function closeEditor() {
-  state.editIndex = -1;
-  Object.values(fields).forEach((input) => (input.value = ""));
-  ui.alertArea.textContent = "";
-  ui.formHeading.textContent = "سجّل طالبًا";
-  ui.saveBtn.textContent = "إضافة طالب";
-  ui.cancelBtn.hidden = true;
-  ui.entryCard.classList.remove("editing");
-  showLiveAverage();
-}
-
-function openEditor(student) {
-  state.editIndex = studentsList.indexOf(student);
-
-  const [programming, database, networks] = student.marks;
-  fields.name.value = student.fullName;
-  fields.programming.value = programming;
-  fields.database.value = database;
-  fields.networks.value = networks;
-  fields.presence.value = student.attendance;
-
-  ui.alertArea.textContent = "";
-  ui.formHeading.textContent = "تعديل بيانات طالب";
-  ui.saveBtn.textContent = "حفظ التغييرات";
-  ui.cancelBtn.hidden = false;
-  ui.entryCard.classList.add("editing");
-  showLiveAverage();
-  drawRoster();
-  ui.entryCard.scrollIntoView({ block: "nearest" });
-  fields.name.focus();
-}
-
-function registerStudent() {
-  ui.alertArea.textContent = "";
-
-  try {
-    const marks = [fields.programming.value, fields.database.value, fields.networks.value];
-    const student = new Student(fields.name.value, marks, fields.presence.value);
-
-    const editing = state.editIndex !== -1;
-    const repeated = studentsList.some((other, index) =>
-      index !== state.editIndex && simplify(other.fullName) === simplify(student.fullName)
-    );
-
-    if (editing) {
-      studentsList[state.editIndex] = student;
-    } else {
-      studentsList.push(student);
-      // show the new student even if a filter was active
-      state.filter = "all";
-      ui.searchBox.value = "";
-    }
-
-    // empty all inputs for the next student
-    closeEditor();
-    commit();
-    fields.name.focus();
-
-    const warning = repeated ? " (الاسم مكرر في السجل)" : "";
-    showNotice(`${editing ? "اتحفظ تعديل" : "اتسجل"} ${student.fullName}${warning}`);
-  } catch (error) {
-    ui.alertArea.textContent = error.message;
-
-    // move the cursor to the first empty or wrong field
-    const order = [fields.name, fields.programming, fields.database, fields.networks, fields.presence];
-    const wrong = order.find((input) => input.value.trim() === "" || !input.checkValidity());
-    (wrong || fields.name).focus();
-  }
-}
-
-function removeStudent(student) {
-  closeEditor();
-  changeWithUndo(`اتحذف ${student.fullName}`, () => {
-    studentsList.splice(studentsList.indexOf(student), 1);
-  });
-}
-
-/* ------------------------------------------------
-   Page 1: the students cards
------------------------------------------------- */
-function buildStudentCard(student) {
-  const level = student.getLevel();
-  const card = createElement("article", `student-card level-${level}`, "");
-
-  if (studentsList.indexOf(student) === state.editIndex) {
-    card.classList.add("being-edited");
-  }
-
-  const bubble = createElement("div", `score-bubble level-${level}`, student.getAverage());
-
-  const info = createElement("div", "student-info", "");
-  const marks = createElement("ul", "mark-list", "");
-  student.marks.forEach((mark, index) => {
-    const item = createElement("li", "", `${SUBJECTS[index]} `);
-    item.append(createElement("b", "", mark));
-    marks.append(item);
-  });
-  info.append(
-    createElement("h3", "", student.fullName),
-    createElement("span", `level-tag level-${level}`, LEVELS[level]),
-    createElement("span", "presence-text", `الحضور ${student.attendance}%`)
-  );
-
-  const actions = createElement("div", "card-actions", "");
-  const editBtn = createButton("mini-btn", "تعديل", () => openEditor(student));
-  const removeBtn = createButton("mini-btn danger", "حذف", () => removeStudent(student));
-  editBtn.setAttribute("aria-label", `تعديل ${student.fullName}`);
-  removeBtn.setAttribute("aria-label", `حذف ${student.fullName}`);
-  actions.append(editBtn, removeBtn);
-
-  card.append(bubble, info, marks, actions);
-  return card;
-}
-
-function drawRoster() {
-  const totals = getTotals();
-  ui.navTotal.textContent = totals.total;
-  ui.navWeak.textContent = totals.mercy;
-  ui.wipeBtn.disabled = totals.total === 0;
-  ui.sortBtn.textContent = ["الترتيب: حسب الإضافة", "الترتيب: الأعلى أولًا", "الترتيب: الأقل أولًا"][state.sort];
-
-  Object.entries(chips).forEach(([level, chip]) => {
-    chip.setAttribute("aria-pressed", String(level === state.filter));
-    chip.querySelector("b").textContent = level === "all" ? totals.total : totals[level];
-  });
-
-  // search, filter and sort a copy, the original list never changes
-  const query = simplify(ui.searchBox.value);
-  const visible = studentsList.filter((student) =>
-    (state.filter === "all" || student.getLevel() === state.filter) &&
-    simplify(student.fullName).includes(query)
-  );
-
-  if (state.sort !== 0) {
-    const direction = state.sort === 1 ? -1 : 1;
-    visible.sort((a, b) => direction * (a.getAverage() - b.getAverage()));
+  // the row being edited stays visible even if the filter changes
+  if (state.editing && !visible.includes(state.editing)) {
+    visible.unshift(state.editing);
   }
 
   if (visible.length === 0) {
-    const message = totals.total === 0
-      ? "القائمة فارغة، أضف أول طالب."
-      : "لا يوجد طالب بهذا البحث أو التصنيف.";
-    ui.roster.replaceChildren(createElement("p", "empty-box", message));
+    ui.rowsBody.replaceChildren(buildMessageRow("لا يوجد طالب بهذا البحث أو العرض."));
     return;
   }
 
-  ui.roster.replaceChildren(...visible.map(buildStudentCard));
+  ui.rowsBody.replaceChildren(...visible.map((student) => {
+    const number = studentsList.indexOf(student) + 1;
+    return student === state.editing ? buildEditRow(student, number) : buildViewRow(student, number);
+  }));
 }
 
-/* ------------------------------------------------
-   Page 2: the numbers
------------------------------------------------- */
-function emptyPage(message) {
-  return `<div class="empty-box">${message}<a class="mini-btn" href="#students">روح لصفحة الطلاب</a></div>`;
-}
-
-function drawNumbers() {
+// Subject statistics sit under their own columns
+function drawFooter() {
   if (studentsList.length === 0) {
-    ui.numbersArea.innerHTML = emptyPage("الأرقام تظهر بعد إضافة الطلاب.");
+    ui.footRows.innerHTML = "";
     return;
   }
 
-  const totals = getTotals();
+  const columns = SUBJECTS.map((subject, index) => ({
+    label: subject,
+    values: studentsList.map((student) => student.marks[index])
+  }));
+  columns.push({ label: "الحضور", values: studentsList.map((student) => student.attendance) });
+  columns.push({ label: "المتوسط", values: studentsList.map((student) => student.getAverage()) });
 
-  const stickers = [
-    ["عدد الطلاب", totals.total],
-    ["متوسط الجميع", totals.mean],
-    ["أعلى متوسط", totals.best],
-    ["نسبة النجاح", `${totals.passPercent}%`],
-    ["متوسط الحضور", `${totals.presence}%`]
-  ];
+  const footerRow = (title, calculate) => `
+    <tr>
+      <th class="col-num"></th>
+      <th class="col-name" scope="row">${title}</th>
+      ${columns.map((column) => `<td data-label="${column.label}">${calculate(column.values)}</td>`).join("")}
+      <td class="foot-gap"></td>
+      <td class="col-bonus"></td>
+      <td class="col-actions"></td>
+    </tr>`;
 
-  const levelRows = Object.entries(LEVELS).map(([level, label]) => `
-    <li>
-      <span>${label}</span>
-      <span class="level-bar"><i class="level-${level}" style="width: ${(totals[level] / totals.total) * 100}%"></i></span>
-      <b>${totals[level]}</b>
-    </li>`);
-
-  const subjectCards = SUBJECTS.map((subject, index) => {
-    const marks = studentsList.map((student) => student.marks[index]);
-    return `
-      <article class="subject-card">
-        <h3>${subject}</h3>
-        <p class="subject-mean">${meanOf(marks)}</p>
-        <dl>
-          <div><dt>أعلى درجة</dt><dd>${Math.max(...marks)}</dd></div>
-          <div><dt>أقل درجة</dt><dd>${Math.min(...marks)}</dd></div>
-          <div><dt>أقل من 50</dt><dd>${marks.filter((mark) => mark < PASS_MARK).length}</dd></div>
-        </dl>
-      </article>`;
-  });
-
-  const winners = [...studentsList]
-    .sort((a, b) => b.getAverage() - a.getAverage())
-    .slice(0, 3)
-    .map((student, index) => `
-      <li class="place-${index + 1}">
-        <span class="place">${index + 1}</span>
-        <span class="winner-name">${safeText(student.fullName)}</span>
-        <b>${student.getAverage()}</b>
-      </li>`);
-
-  ui.numbersArea.innerHTML = `
-    <dl class="sticker-row">
-      ${stickers.map(([label, value]) => `<div class="sticker"><dt>${label}</dt><dd>${value}</dd></div>`).join("")}
-    </dl>
-
-    <div class="numbers-pair">
-      <div class="box">
-        <h2>المستويات</h2>
-        <ul class="level-list">${levelRows.join("")}</ul>
-      </div>
-      <div class="box">
-        <h2>المتصدرون</h2>
-        <ol class="winners">${winners.join("")}</ol>
-      </div>
-    </div>
-
-    <h2 class="section-title">المواد</h2>
-    <div class="subjects-row">${subjectCards.join("")}</div>`;
+  ui.footRows.innerHTML =
+    footerRow("متوسط العمود", meanOf) +
+    footerRow("أعلى قيمة", (values) => Math.max(...values)) +
+    footerRow("أقل قيمة", (values) => Math.min(...values));
 }
 
 /* ------------------------------------------------
-   Page 3: mercy committee report
+   Final report of the committee
 ------------------------------------------------ */
-function drawMercy() {
-  if (!state.mercyDone) {
-    const text = state.mercyExpired
-      ? "البيانات اتغيرت، فعّل اللجنة من جديد لتحديث التقرير."
-      : "التقرير النهائي يظهر هنا بعد تفعيل اللجنة.";
-    ui.mercyReport.innerHTML = `<p class="empty-box">${text}</p>`;
+function drawCommittee() {
+  ui.sheetTable.classList.toggle("with-bonus", state.committeeOpen);
+
+  if (!state.committeeOpen) {
+    ui.committeeBox.innerHTML = "";
     return;
   }
 
   const { results, overall } = calculateMercy();
 
   // template literals: build the report
-  let names = "<p class=\"mb-0\">لا يوجد طلاب متعثرون حاليًا.</p>";
+  const names = results.length === 0
+    ? "<p class=\"none\">لا يوجد طلاب متعثرون.</p>"
+    : `<ol class="mercy-names">
+        ${results.map((result) => `
+          <li>
+            <span class="who">${safeText(result.fullName)}</span>
+            <span class="change">
+              <s title="المتوسط قبل الرأفة">${result.before}</s>
+              <b title="المتوسط بعد الرأفة">${result.after}</b>
+            </span>
+          </li>`).join("")}
+      </ol>`;
 
-  if (results.length > 0) {
-    const rows = results.map((result) => `
-      <li>
-        <span class="graced-name">${safeText(result.fullName)}</span>
-        <span class="graced-from">${result.before}</span>
-        <span class="graced-plus">+${BONUS}</span>
-        <span class="graced-to ${result.after >= PASS_MARK ? "passed" : ""}">${result.after}</span>
-      </li>`);
-    names = `<ul class="graced">${rows.join("")}</ul>`;
-  }
-
-  ui.mercyReport.innerHTML = `
-    <div class="certificate">
-      <div class="report-head">
-        <h2>التقرير النهائي</h2>
+  ui.committeeBox.innerHTML = `
+    <section class="report">
+      <span class="seal" aria-hidden="true"><b>+${BONUS}</b>رأفة</span>
+      <div class="report-top">
+        <h2>التقرير النهائي للجنة الرأفة</h2>
+        <button class="btn btn-close-report" type="button" id="closeReport">إغلاق التقرير</button>
       </div>
-      <div class="report-body">
-        <div class="summary">
-          <div class="summary-box">
-            <span class="summary-number">${results.length}</span>
-            عدد المتعثرين
-          </div>
-          <div class="summary-box">
-            <span class="summary-number">${overall}</span>
-            المتوسط العام بعد الرأفة
-          </div>
+      <div class="report-grid">
+        <p class="big"><b>${results.length}</b> عدد الطلاب المتعثرين</p>
+        <p class="big"><b>${overall}</b> المتوسط العام بعد الرأفة</p>
+        <div class="report-list">
+          <h3>أسماء المتعثرين</h3>
+          ${names}
         </div>
-        <h3 class="h5">أسماؤهم</h3>
-        ${names}
-        <a class="mini-btn mt-3" href="#report">الخطوة التالية: خد نسخة</a>
       </div>
-    </div>`;
+    </section>`;
+
+  byId("closeReport").onclick = () => {
+    state.committeeOpen = false;
+    commit();
+  };
 }
 
-function runMercyCommittee() {
-  state.mercyDone = true;
-  state.mercyExpired = false;
-  persist();
-  drawMercy();
-  drawReport();
-  ui.mercyReport.scrollIntoView({ block: "nearest" });
+function render() {
+  drawFigures();
+  drawRows();
+  drawFooter();
+  drawCommittee();
 }
 
 /* ------------------------------------------------
-   Page 4: preview of the exported report
+   Actions
 ------------------------------------------------ */
-function drawReport() {
-  const empty = studentsList.length === 0;
-  ui.printBtn.disabled = empty;
-  ui.pageBtn.disabled = empty;
-  ui.sheetBtn.disabled = empty;
+function showLiveAverage() {
+  const marks = [entry.programming.value, entry.database.value, entry.networks.value];
 
-  if (empty) {
-    ui.exportNote.textContent = "أضف طلابًا أولًا.";
-    ui.paper.innerHTML = emptyPage("لا يوجد ما يمكن تصديره بعد.");
-    return;
+  try {
+    // try to build a student with these marks, using the same class
+    const draft = new Student("تجربة", marks, 0);
+    ui.outAverage.textContent = draft.getAverage();
+    ui.outLevel.textContent = LEVELS[draft.getLevel()];
+    ui.outLevel.className = `badge-level ${draft.getLevel()}`;
+  } catch (error) {
+    ui.outAverage.textContent = "–";
+    ui.outLevel.textContent = "";
+    ui.outLevel.className = "";
   }
+}
 
-  ui.exportNote.innerHTML = state.mercyDone
-    ? "النسخة تشمل نتيجة لجنة الرأفة."
-    : 'لجنة الرأفة غير مفعّلة، <a href="#mercy">فعّلها</a> لتظهر في النسخة.';
-  ui.paper.innerHTML = buildPaper();
+function addStudent() {
+  ui.errorBox.textContent = "";
+
+  try {
+    const student = studentFromInputs(Object.values(entry));
+    const repeated = studentsList.some((other) => simplify(other.fullName) === simplify(student.fullName));
+
+    studentsList.push(student);
+    state.newest = student;
+
+    // make sure the new row can be seen
+    ui.findName.value = "";
+    ui.levelPick.value = "all";
+
+    // empty all inputs for the next student
+    Object.values(entry).forEach((input) => (input.value = ""));
+    showLiveAverage();
+    commit();
+    entry.name.focus();
+
+    say(`تمت إضافة ${student.fullName}${repeated ? " (الاسم مكرر في الكشف)" : ""}.`);
+  } catch (error) {
+    showError(error.message);
+    focusWrong(Object.values(entry));
+  }
+}
+
+function startEdit(student) {
+  state.editing = student;
+  state.removing = null;
+  state.editInputs = [];
+  ui.errorBox.textContent = "";
+  drawRows();
+  state.editInputs[0].focus();
+}
+
+function saveEdit() {
+  ui.errorBox.textContent = "";
+
+  try {
+    const updated = studentFromInputs(state.editInputs);
+    studentsList.splice(studentsList.indexOf(state.editing), 1, updated);
+    state.editing = null;
+    state.editInputs = [];
+    state.newest = updated;
+    commit();
+    say(`تم حفظ تعديل ${updated.fullName}.`);
+  } catch (error) {
+    showError(error.message); // the old values stay as they were
+    focusWrong(state.editInputs);
+  }
+}
+
+function cancelEdit() {
+  state.editing = null;
+  state.editInputs = [];
+  ui.errorBox.textContent = "";
+  drawRows();
+}
+
+function removeStudent(student) {
+  if (state.editing === student) {
+    cancelEdit();
+  }
+  studentsList.splice(studentsList.indexOf(student), 1);
+  state.removing = null;
+  commit();
+  say(`تم حذف ${student.fullName}.`);
+}
+
+// Used by "clear" and by the demo data
+function replaceStudents(list) {
+  state.editing = null;
+  state.removing = null;
+  state.newest = null;
+  state.editInputs = [];
+  ui.errorBox.textContent = "";
+  studentsList.splice(0, studentsList.length, ...list);
+  commit();
+}
+
+function openCommittee() {
+  const firstTime = !state.committeeOpen;
+  state.committeeOpen = true;
+  commit();
+  // the stamps appear with a small press only when the committee opens
+  document.body.classList.toggle("stamping", firstTime);
+  ui.committeeBox.scrollIntoView({ block: "nearest" });
 }
 
 /* ------------------------------------------------
-   Pages and start
+   Events and start
 ------------------------------------------------ */
-function refresh() {
-  drawRoster();
-  drawNumbers();
-  drawMercy();
-  drawReport();
-}
+ui.addBtn.onclick = addStudent;
+ui.committeeBtn.onclick = openCommittee;
 
-function openPage() {
-  const requested = location.hash.slice(1);
-  const current = Object.hasOwn(PAGES, requested) ? requested : "students";
-
-  Object.entries(PAGES).forEach(([name, page]) => {
-    page.section.hidden = name !== current;
-    page.link.setAttribute("aria-current", name === current ? "page" : "false");
-  });
-
-  window.scrollTo(0, 0);
-}
-
-ui.saveBtn.onclick = registerStudent;
-ui.mercyBtn.onclick = runMercyCommittee;
-ui.noticeUndo.onclick = undoLastChange;
-ui.printBtn.onclick = () => window.print();
-ui.pageBtn.onclick = downloadPage;
-ui.sheetBtn.onclick = downloadSheet;
-
-ui.cancelBtn.onclick = () => {
-  closeEditor();
-  drawRoster();
-};
-
-ui.entryCard.oninput = () => {
-  ui.alertArea.textContent = "";
+ui.entryRow.oninput = () => {
+  ui.errorBox.textContent = "";
   showLiveAverage();
 };
 
-// Enter saves, Escape cancels editing
-ui.entryCard.onkeydown = (event) => {
+ui.entryRow.onkeydown = (event) => {
   if (event.key === "Enter" && event.target.tagName === "INPUT") {
     event.preventDefault();
-    registerStudent();
-  } else if (event.key === "Escape" && state.editIndex !== -1) {
-    ui.cancelBtn.click();
+    addStudent();
   }
 };
 
 // the mouse wheel must not change numbers by mistake
-Object.values(fields).forEach((input) => (input.onwheel = () => input.blur()));
+Object.values(entry).forEach((input) => (input.onwheel = () => input.blur()));
 
-ui.searchBox.oninput = drawRoster;
+ui.findName.oninput = drawRows;
+ui.levelPick.onchange = drawRows;
+ui.orderPick.onchange = drawRows;
 
-ui.sortBtn.onclick = () => {
-  state.sort = (state.sort + 1) % 3;
-  drawRoster();
+ui.clearBtn.onclick = () => {
+  confirmFirst(ui.clearBtn, "اضغط مرة أخرى للمسح", () => {
+    replaceStudents([]);
+    say("تم مسح الكشف.");
+  });
 };
 
-Object.entries(chips).forEach(([level, chip]) => {
-  chip.onclick = () => {
-    state.filter = level;
-    drawRoster();
-  };
-});
-
-ui.wipeBtn.onclick = () => {
-  closeEditor();
-  changeWithUndo("اتحذف كل الطلاب", () => (studentsList.length = 0));
-};
-
-window.onhashchange = openPage;
+ui.printBtn.onclick = () => window.print();
+ui.excelBtn.onclick = downloadSheet;
+ui.webBtn.onclick = downloadPage;
 
 // update this tab when the data changes in another tab
 window.onstorage = (event) => {
   if (event.key === STORE_KEY || event.key === null) {
+    state.editing = null;
+    state.removing = null;
+    state.editInputs = [];
     restore();
-    closeEditor();
-    state.undoCopy = null;
-    ui.notice.hidden = true;
-    refresh();
+    render();
   }
 };
 
 const loadResult = restore();
-closeEditor();
-refresh();
-openPage();
+showLiveAverage();
+render();
 
 if (loadResult.broken) {
-  showNotice("لم نقدر نقرأ البيانات المحفوظة.");
+  showError("لم نستطع قراءة البيانات المحفوظة.");
 } else if (loadResult.dropped > 0) {
-  showNotice(`تم تجاهل ${loadResult.dropped} من الصفوف التالفة.`);
+  showError(`تم تجاهل ${loadResult.dropped} من الصفوف التالفة.`);
 }
